@@ -558,6 +558,54 @@ final class HLSLocalServer: @unchecked Sendable {
         return servedMediaBytes
     }
 
+    /// AE#1150: init and media segment requests from an AirPlay receiver, which is any peer that is
+    /// neither loopback nor one of this device's own addresses. `servedMediaBytes` counts every client,
+    /// and the sender's own player fetches over the LAN address too, so a refusing receiver read as one
+    /// that started. A count, not a flag: a session that swaps its item keeps its server across hops,
+    /// so the watchdog compares against the count it saw when it was armed.
+    private var _mediaRequestsFromReceiver = 0
+    var mediaRequestsFromReceiver: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _mediaRequestsFromReceiver
+    }
+
+    private func noteMediaRequest(fd: Int32) {
+        stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+        guard let peer = Self.peerAddress(of: fd),
+              Self.isReceiverPeer(peer, ownAddresses: Self.deviceOwnAddresses()) else { return }
+        stateLock.lock(); _mediaRequestsFromReceiver += 1; stateLock.unlock()
+    }
+
+    /// Whether a peer address belongs to another machine: not loopback and not one of `ownAddresses`.
+    /// The local player reaches the server over loopback, so `getifaddrs` runs only for a LAN peer.
+    static func isReceiverPeer(_ peer: String, ownAddresses: @autoclosure () -> Set<String>) -> Bool {
+        var address = peer
+        if address.lowercased().hasPrefix("::ffff:") { address = String(address.dropFirst("::ffff:".count)) }
+        if address.hasPrefix("127.") || address == "::1" || address == "localhost" { return false }
+        let own = ownAddresses()
+        return !own.contains(address) && !own.contains(peer)
+    }
+
+    /// Every IPv4 and IPv6 address on this device's interfaces, read through `getifaddrs` at the moment of
+    /// the call, since the LAN address can change during a session.
+    static func deviceOwnAddresses() -> Set<String> {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+        var addresses: Set<String> = []
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = ptr.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET) || sa.pointee.sa_family == UInt8(AF_INET6) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count),
+                           nil, 0, NI_NUMERICHOST) == 0 {
+                addresses.insert(host.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+        }
+        return addresses
+    }
+
     /// AE#682: how long `iframe.m3u8` waits for the first media segment request when the rendition is
     /// SDR JPEG next to an HDR variant. AVPlayer asks for the main variant's segments before the I-frame
     /// playlist; one that refused the HDR variant never asks for a segment, and would otherwise play the
@@ -1325,7 +1373,7 @@ final class HLSLocalServer: @unchecked Sendable {
             return send200(fd: fd, path: normalizedPath, data: data, contentType: "video/mp4")
 
         case "/init.mp4":
-            stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+            noteMediaRequest(fd: fd)
             let data = provider?.initSegment() ?? Data()
             if data.isEmpty {
                 return send404(fd: fd, path: normalizedPath,
@@ -1351,7 +1399,7 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             if normalizedPath.hasPrefix("/seg"),
                normalizedPath.hasSuffix(".mp4") {
-                stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+                noteMediaRequest(fd: fd)
                 let indexStr = normalizedPath.dropFirst(4).dropLast(4)
                 if let index = Int(indexStr), index >= 0 {
                     // AE#418 round 7: every exit from this branch says what became of the request, so

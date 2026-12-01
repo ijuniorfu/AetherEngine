@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Fixed
 
+- **AirPlay to a receiver that refuses the HDR master falls back in about 3 s instead of 8 s or never
+  (AE#1150).** Three things added up. Going onto the receiver rebuilt the session, which reopened the
+  source (2.3 s) only to change the address; an on-demand session now swaps its item onto the LAN
+  address, and holds external-playback edges for 2 s while the swap settles. The progress watchdog
+  waited a flat five seconds; it now polls, and a player parked at paused against the viewer's play
+  intent for 2.5 s with the receiver fetching nothing counts as refused. And the watchdog counted the
+  sender's own segment fetches over the LAN address as the receiver starting, so a refusal could read
+  as a start and the media playlist never came; only fetches from a peer that is not this device count now.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

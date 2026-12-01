@@ -1553,12 +1553,18 @@ Bitmap subtitles (PGS / DVB / DVD) join as OCR-fed renditions.
 
 While an iOS session plays to a wireless AirPlay receiver, the engine reloads its loopback over the device's LAN IP: the receiver fetches the stream for itself and cannot reach `127.0.0.1`. It keeps the master there, so the `SUBTITLES` renditions travel and `setNativeSubtitleSelected(track:)` has a legible group to select against. The `EXT-X-MEDIA` URIs are relative, so they resolve against the LAN base with no further work.
 
-How the session moves onto the LAN address depends on whether it can be reopened where it is:
+How the session moves between the loopback and the LAN address:
 
-- A session that can be reopened is rebuilt at the playhead.
-- A sequential origin (which could only be read again from byte 0), and a live session on the engine's own HLS ingest (a forward-only source that cannot be rebuilt at all, #526), swap the player's item onto the new address instead and carry on serving. The live one rejoins its playlist at the player's join point, as a live reload does.
+| Session | Onto the receiver | Back to the device |
+| --- | --- | --- |
+| On demand | Item swap at the playhead (AE#1150) | Rebuild at the playhead |
+| Sequential origin (readable again only from byte 0) | Item swap at the playhead | Item swap at the playhead |
+| Live on the engine's own HLS ingest (forward-only, cannot be rebuilt, #526) | Item swap, rejoins at the player's join point | Item swap, rejoins at the player's join point |
+| Live URL source | Rebuild, rejoins at the edge | Rebuild, rejoins at the edge |
 
-Both cross back onto the loopback the same way when the receiver lets go.
+- **An item swap** keeps the session serving: the server listens on every interface and keeps its segments, so only the address changes. A rebuild onto the receiver reopened the source for nothing (2.3 s in AE#1150).
+- **The way back rebuilds** because it picks the playlist and display criteria for the local panel again.
+- **A swap holds external-playback edges for 2 s.** It replaces the item the external-playback observer watches, which reads as a passing `false`, the same edge a rebuild holds (#227). After the hold the engine reads the audio route, which survives the swap, and acts only if the route really changed. Repeated `[AirPlay] external playback` lines after a swap would mean this loop is back.
 
 **HDR and Dolby Vision over AirPlay.** Whether an HDR or Dolby Vision master is accepted is the receiver's decision, and it turns on the receiver's own output mode (measured 2026-07-27, iPhone 17 Pro to an Apple TV 4K, DV P8.1 4K source):
 
@@ -1569,7 +1575,10 @@ This is the same rule the engine already applies locally: an HDR source on a pan
 
 **Catching the silent refusal.** The refusal is silent, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 
-- Five seconds without a segment fetched, on a master handed to a receiver, reloads the LAN media playlist, which every receiver takes.
+- A master handed to a receiver is watched four times a second (AE#1150). It counts as started when the receiver fetches a segment or the clock moves 0.5 s.
+- It counts as refused when the player has sat paused for 2.5 s while the viewer wants playback and the receiver has fetched nothing, or after 5 s at most. A refusing receiver parks the sender's player within 0.14 s. A refusal reloads the LAN media playlist, which every receiver takes.
+- Only fetches from the receiver itself count: a peer that is neither loopback nor one of the device's own addresses. The sender's own player fetches from the same server over the LAN address too.
+- The 2.5 s grace assumes a receiver that takes the master fetches its init segment within about a second (measured on an Apple TV 4K). A slower receiver would get the media playlist and lose its subtitle renditions.
 - That receiver is remembered by route UID for the rest of the process, so it goes straight to media from then on.
 - A second master attempt, to exploit the output switch the first one triggers, was tried on device and only doubled the wait.
 

@@ -3124,6 +3124,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// segment, which separates a refusal from a clock that is merely paused.
     public var hasServedMediaSegment: Bool { server?.hasServedMediaSegment ?? false }
 
+    /// AE#1150: init and media segment requests from an AirPlay receiver this session, counting only
+    /// peers that are neither loopback nor this device. The AirPlay watchdog reads it, since the sender's
+    /// own player fetches from the same server over the LAN address.
+    var mediaRequestsFromReceiver: Int { server?.mediaRequestsFromReceiver ?? 0 }
+
     /// Flip the serving flag after the engine has reloaded the media playlist on a display rejection.
     func markServingMediaAfterFallback() {
         servingMasterPlaylist = false

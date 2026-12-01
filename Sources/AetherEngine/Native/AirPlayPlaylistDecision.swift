@@ -32,9 +32,9 @@ import Foundation
 ///
 /// The master is therefore always offered. A receiver that will not take it fails silently, with no
 /// `-11868`, no failed item, and the rate flickering to `playing` for one tick so even `hasEverPlayed`
-/// latches, which is why `AetherEngine`'s progress watchdog is the thing that catches it: five seconds
-/// without a segment fetched reloads the LAN media playlist, and that receiver is remembered for the rest
-/// of the process so it is never made to wait again. Offering the master a second time to exploit the
+/// latches, which is why `AetherEngine`'s progress watchdog is the thing that catches it (`receiverStart`):
+/// a sender player parked at paused with the receiver fetching nothing reloads the LAN media playlist, and
+/// that receiver is remembered for the rest of the process so it is never made to wait again. Offering the master a second time to exploit the
 /// output switch the first attempt triggers was tried on device and changed nothing but the wait.
 enum AirPlayPlaylistDecision {
 
@@ -106,13 +106,59 @@ enum AirPlayPlaylistDecision {
     /// refuses it (#526), so the route change did nothing and the receiver was left on 127.0.0.1, which
     /// it cannot reach, and played nothing. Neither needs a rebuild. The loopback server listens on every
     /// interface and keeps the segments it cut, so only the address the player is handed has to change.
+    ///
+    /// AE#1150: an on-demand session going onto a wireless receiver swaps too. The rebuild only reopened
+    /// the source (2.3 s in the report) to hand the player a different address. The way back to the
+    /// device keeps the rebuild, since it picks the playlist and display criteria for the local panel
+    /// again, and so does a live URL session, so it rejoins at the edge.
     static func routeChangeHop(sequentialOrigin: Bool,
                                isLive: Bool,
                                isCustomSource: Bool,
-                               customSourceIsSeekable: Bool) -> RouteChangeHop {
+                               customSourceIsSeekable: Bool,
+                               toWirelessReceiver: Bool) -> RouteChangeHop {
         if sequentialOrigin && !isLive { return .swapItem }
         if isCustomSource && !customSourceIsSeekable { return .swapItem }
+        if toWirelessReceiver && !isLive { return .swapItem }
         return .rebuild
+    }
+
+    /// What the AirPlay progress watchdog reads from one poll (AE#1150).
+    enum ReceiverStart: Equatable {
+        /// The receiver fetched a segment, or the clock moved.
+        case started
+        /// The receiver will not play the playlist it was handed.
+        case refused
+        /// Neither yet.
+        case keepWatching
+    }
+
+    /// How far the clock has to move before the receiver counts as started.
+    static let startedClockAdvanceSeconds: Double = 0.5
+
+    /// How long the sender's player may sit paused against the viewer's play intent, with the receiver
+    /// fetching nothing, before the playlist counts as refused (AE#1150). A refusing receiver parks the
+    /// sender's player within 0.14 s; one that takes the master fetches its init segment within about a
+    /// second (device log 2026-07-27, Apple TV 4K).
+    static let refusalGraceSeconds: Double = 2.5
+
+    /// One poll of the AirPlay progress watchdog.
+    ///
+    /// - Parameters:
+    ///   - elapsed: seconds since the watchdog was armed.
+    ///   - clockAdvanced: how far the playhead moved since then.
+    ///   - receiverFetchedSegment: the receiver itself (not this device's own player) asked for an init or
+    ///     media segment since then.
+    ///   - pausedAgainstIntentSeconds: how long the player has sat `.paused` while the viewer wants
+    ///     playback, nil when it is not doing that now.
+    ///   - deadline: the flat cap, `AetherEngine.airPlayProgressWatchdogSeconds`.
+    static func receiverStart(elapsed: Double,
+                              clockAdvanced: Double,
+                              receiverFetchedSegment: Bool,
+                              pausedAgainstIntentSeconds: Double?,
+                              deadline: Double) -> ReceiverStart {
+        if receiverFetchedSegment || clockAdvanced >= startedClockAdvanceSeconds { return .started }
+        if let paused = pausedAgainstIntentSeconds, paused >= refusalGraceSeconds { return .refused }
+        return elapsed >= deadline ? .refused : .keepWatching
     }
 
     /// The loopback URL rewritten for the receiver: same port and query, the device's LAN IP for the host
